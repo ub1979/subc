@@ -1,0 +1,44 @@
+{
+  // Copy this to config.json to use it: start.sh and start.bat pick that up
+  // automatically. config.json is git-ignored because it may hold an api_key.
+
+  // Loopback only. If you change this to expose the server beyond this
+  // machine, api_key becomes mandatory — these are your real subscription
+  // credentials and anyone who can reach the port can spend them.
+  "listen": "127.0.0.1:11434",
+  "api_key": "",
+
+  // Where subc keeps the credentials it obtains itself.
+  // Default: ~/.config/subc/credentials.json (mode 600).
+  // "credentials_path": "",
+
+  // The start scripts pass --log logs/subc.log, so this can stay empty.
+  // "log_file": "",
+  // "log_max_mb": 10,
+  // "log_keep": 3,
+
+  // Uncomment to allow browser-based clients.
+  // "allowed_origins": ["*"],
+
+  "providers": [
+    { "type": "codex" },
+    { "type": "anthropic" }
+
+    // A CLI with no mapped HTTP endpoint can still be served by running it.
+    // Text only: no tool calls, no token counts.
+    // ,{
+    //   "type": "subprocess",
+    //   "name": "gemini",
+    //   "command": "gemini",
+    //   "args": ["-m", "{{model}}", "-p", "{{prompt}}"],
+    //   "strip_ansi": true,
+    //   "models": [{ "id": "gemini-2.5-pro", "context_length": 1000000 }]
+    // }
+  ],
+
+  // Map names your apps already send onto what this server serves.
+  "aliases": {
+    "gpt-4o": "codex/gpt-5",
+    "gpt-4": "codex/gpt-5"
+  }
+}

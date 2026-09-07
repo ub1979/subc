@@ -1,0 +1,19 @@
+# Built binary
+/subc
+/subc.exe
+
+# Runtime state and logs
+/logs/
+/run/
+
+# Local configuration may hold an api_key; keep it out of history
+/config.json
+
+# Go
+*.test
+*.out
+dist/
+
+# OS
+.DS_Store
+Thumbs.db
