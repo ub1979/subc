@@ -1,57 +1,21 @@
+// =============================================================================
+// Created by    : DR_OK
+// Copyright (c) : Turing Logic LTD
+// Created using : LYRA
+// =============================================================================
+// File          : internal/core/stream.go
+// Purpose       : The streaming contract every adapter produces and every caller drains
+// =============================================================================
+
 package core
 
-import (
-	"context"
-	"errors"
-	"fmt"
-	"strings"
-)
+// ===============================
+// standard library
+import "context"
 
-// EventKind discriminates a stream event.
-type EventKind string
-
-const (
-	// EventStart is emitted once, before any content, as soon as the upstream
-	// has accepted the request. It carries the resolved model id.
-	EventStart EventKind = "start"
-	// EventTextDelta carries a chunk of assistant text.
-	EventTextDelta EventKind = "text_delta"
-	// EventThinkingDelta carries a chunk of reasoning text, when the provider
-	// exposes it and the config allows forwarding it.
-	EventThinkingDelta EventKind = "thinking_delta"
-	// EventToolCallStart announces a tool call; Args is usually empty here.
-	EventToolCallStart EventKind = "tool_call_start"
-	// EventToolCallDelta carries a chunk of the tool call's JSON arguments.
-	EventToolCallDelta EventKind = "tool_call_delta"
-	// EventToolCallEnd closes a tool call.
-	EventToolCallEnd EventKind = "tool_call_end"
-	// EventUsage reports token accounting; may arrive at any point.
-	EventUsage EventKind = "usage"
-	// EventDone is the final event of a successful turn.
-	EventDone EventKind = "done"
-	// EventError terminates the stream. No further events follow.
-	EventError EventKind = "error"
-)
-
-// Event is one item on a provider stream.
-type Event struct {
-	Kind EventKind
-
-	Model string // EventStart
-
-	Text string // EventTextDelta, EventThinkingDelta
-
-	// Tool call events. Index is stable per call within a turn.
-	Index      int
-	ToolCallID string
-	ToolName   string
-	ArgsDelta  string
-
-	Usage      Usage      // EventUsage, EventDone
-	StopReason StopReason // EventDone
-
-	Err error // EventError
-}
+// =============================================================================
+//  Stream - a provider's response, delivered as it arrives
+// =============================================================================
 
 // Stream is a provider's response. Callers must drain it to completion or
 // cancel the context, and must call Close exactly once.
@@ -63,83 +27,46 @@ type Stream interface {
 	Close() error
 }
 
-// Error is a provider error carrying enough detail for an API surface to pick
-// a sensible HTTP status and error body.
-type Error struct {
-	// Status is the HTTP status the surface should return.
-	Status int
-	// Code is a stable machine-readable identifier, e.g. "rate_limit_exceeded".
-	Code string
-	// Type is the coarse class, e.g. "authentication_error".
-	Type string
-	// Message is human-readable.
-	Message string
-	// Provider is the adapter that produced this, for logging.
-	Provider string
-	// Retryable hints that the same request may succeed later.
-	Retryable bool
-	// Upstream is the raw upstream body, kept for debug logging only.
-	Upstream string
-
-	wrapped error
-}
-
-func (e *Error) Error() string {
-	var b strings.Builder
-	if e.Provider != "" {
-		fmt.Fprintf(&b, "%s: ", e.Provider)
-	}
-	if e.Code != "" {
-		fmt.Fprintf(&b, "[%s] ", e.Code)
-	}
-	b.WriteString(e.Message)
-	return b.String()
-}
-
-func (e *Error) Unwrap() error { return e.wrapped }
-
-func Errorf(status int, code, format string, a ...any) *Error {
-	return &Error{Status: status, Code: code, Message: fmt.Sprintf(format, a...)}
-}
-
-func Wrap(err error, status int, code, msg string) *Error {
-	return &Error{Status: status, Code: code, Message: msg, wrapped: err}
-}
-
-// AsError extracts a *Error, synthesising a 500 for anything unrecognised.
-func AsError(err error) *Error {
-	var e *Error
-	if errors.As(err, &e) {
-		return e
-	}
-	if errors.Is(err, context.Canceled) {
-		return &Error{Status: 499, Code: "request_cancelled", Type: "cancelled", Message: "request cancelled by client"}
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return &Error{Status: 504, Code: "timeout", Type: "timeout_error", Message: "upstream timed out", Retryable: true}
-	}
-	return &Error{Status: 500, Code: "internal_error", Type: "api_error", Message: err.Error(), wrapped: err}
-}
+// =============================================================================
+//  chanStream - the common Stream implementation used by every adapter
+// =============================================================================
 
 // chanStream is the common Stream implementation used by every adapter.
 type chanStream struct {
+	// ================================================
+	// ch carries the events; cancel and closer are the two halves of tearing
+	// the upstream down, and done is what tells a blocked producer to give up
 	ch     chan Event
 	cancel context.CancelFunc
 	closer func() error
 	done   chan struct{}
 }
 
+// =============================================================================
+//  NewStream - wires a producing goroutine to a consuming caller
+// =============================================================================
+
 // NewStream returns a Stream plus an emit function and a finish function for
 // the producing goroutine. emit returns false once the consumer has gone away,
 // which is the adapter's signal to stop reading upstream.
 func NewStream(ctx context.Context, cancel context.CancelFunc, closer func() error) (Stream, func(Event) bool, func()) {
+	// ===============================
+	// the buffer lets an adapter run a little ahead of a slow consumer, which
+	// keeps the upstream socket draining instead of stalling
 	s := &chanStream{
 		ch:     make(chan Event, 32),
 		cancel: cancel,
 		closer: closer,
 		done:   make(chan struct{}),
 	}
+
+	// ================================================
+	// emit is the producer's only way onto the channel, so it is also the
+	// only place that can notice the consumer has walked away
 	emit := func(ev Event) bool {
+		// ===============================
+		// a send that would block is abandoned the moment the request is
+		// cancelled or the stream is closed, so the producer never leaks
 		select {
 		case s.ch <- ev:
 			return true
@@ -149,38 +76,96 @@ func NewStream(ctx context.Context, cancel context.CancelFunc, closer func() err
 			return false
 		}
 	}
+
+	// ===============================
+	// closing the channel is what ends the consumer's range loop, so it is
+	// the producer's responsibility and nobody else's
 	finish := func() { close(s.ch) }
+
+	// ===============================
+	// hand back the three halves of the contract
 	return s, emit, finish
 }
 
+// =============================================================================
+//  chanStream.Events - the read side handed to the consumer
+// =============================================================================
+
+// Events returns the receive-only channel the producer writes to.
 func (s *chanStream) Events() <-chan Event { return s.ch }
 
+// =============================================================================
+//  chanStream.Close - releases the upstream, however many times it is called
+// =============================================================================
+
+// Close releases upstream resources. Safe to call more than once.
 func (s *chanStream) Close() error {
+	// ===============================
+	// done is closed exactly once; a second Close is a no-op because callers
+	// legitimately close in a defer as well as on the error path
 	select {
 	case <-s.done:
 		return nil
 	default:
 		close(s.done)
 	}
+
+	// ===============================
+	// cancelling first unblocks the adapter's in-flight read before we ask it
+	// to tidy up
 	if s.cancel != nil {
 		s.cancel()
 	}
+
+	// ===============================
+	// the closer is the adapter's own teardown, and its error is the only one
+	// worth reporting from here
 	if s.closer != nil {
 		return s.closer()
 	}
+
+	// ===============================
+	// nothing to release
 	return nil
 }
+
+// =============================================================================
+//  ErrorStream - reports a setup failure through the normal stream path
+// =============================================================================
 
 // ErrorStream returns an already-failed stream, so adapters can report setup
 // failures through the same path as mid-stream failures.
 func ErrorStream(err error) Stream {
+	// ===============================
+	// the buffer of one lets the event be queued without a goroutine, so the
+	// channel can be closed before the caller has even looked at it
 	ch := make(chan Event, 1)
 	ch <- Event{Kind: EventError, Err: err}
 	close(ch)
+
+	// ===============================
+	// there is no upstream behind this stream, so it needs none of the
+	// teardown machinery chanStream carries
 	return &staticStream{ch: ch}
 }
 
+// =============================================================================
+//  staticStream - a Stream whose events were all decided before it existed
+// =============================================================================
+
+// staticStream serves a pre-filled, already-closed channel.
 type staticStream struct{ ch chan Event }
 
+// =============================================================================
+//  staticStream.Events - hands over the pre-filled channel
+// =============================================================================
+
+// Events returns the pre-filled, already-closed channel.
 func (s *staticStream) Events() <-chan Event { return s.ch }
-func (s *staticStream) Close() error         { return nil }
+
+// =============================================================================
+//  staticStream.Close - nothing was ever acquired, so nothing is released
+// =============================================================================
+
+// Close satisfies Stream; a static stream owns no upstream resources.
+func (s *staticStream) Close() error { return nil }

@@ -1,3 +1,12 @@
+// =============================================================================
+// Created by    : DR_OK
+// Copyright (c) : Turing Logic LTD
+// Created using : LYRA
+// =============================================================================
+// File          : config.example.json
+// Purpose       : Annotated template for the server's configuration file
+// =============================================================================
+
 {
   // Copy this to config.json to use it: start.sh and start.bat pick that up
   // automatically. config.json is git-ignored because it may hold an api_key.

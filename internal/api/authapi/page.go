@@ -1,17 +1,76 @@
+// =============================================================================
+// Created by    : DR_OK
+// Copyright (c) : Turing Logic LTD
+// Created using : LYRA
+// =============================================================================
+// File          : internal/api/authapi/page.go
+// Purpose       : Rendering the sign-in screen from the providers' status
+// =============================================================================
+
 package authapi
 
 import (
-	"html/template"
+	// ===============================
+	// standard library
 	"net/http"
 
+	// ===============================
+	// own libraries
+	"github.com/idrak/subc/internal/credstore"
 	"github.com/idrak/subc/internal/provider"
 )
+
+// =============================================================================
+//  CredentialsPath - the store location the page tells the user about
+// =============================================================================
+
+// CredentialsPath is shown on the page so the user knows what to back up or
+// delete. It is set by the server when building the handler.
+var CredentialsPath = credstore.SubcStorePath("")
+
+// =============================================================================
+//  provStatus - one provider as the template needs to see it
+// =============================================================================
+
+// provStatus is the view of a provider that the sign-in page renders.
+type provStatus struct {
+	// ================================================
+	// the name the routes are keyed by, which the buttons send back
+	Name string
+
+	// ================================================
+	// the vendor's own wording, which is what the user recognises
+	Display string
+
+	// ================================================
+	// decides whether the row offers Connect or Sign out
+	SignedIn bool
+
+	// ================================================
+	// a provider carrying its own credential offers no button at all
+	CanSignIn bool
+
+	// ================================================
+	// the one line under the name, already resolved to plain words
+	Detail string
+}
+
+// =============================================================================
+//  page - renders the sign-in screen
+// =============================================================================
 
 // page renders the sign-in screen. It is deliberately one self-contained file
 // with no external assets: this server must work on a machine with no network
 // access to anything but the providers themselves.
 func (h *Handler) page(w http.ResponseWriter, r *http.Request) {
+	// ===============================
+	// declared before any body is written, so the browser renders the markup
+	// instead of showing it
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+	// ===============================
+	// the page shows two things: who is signed in, and where the credentials
+	// it writes actually live
 	data := struct {
 		Providers []provStatus
 		CredPath  string
@@ -19,173 +78,74 @@ func (h *Handler) page(w http.ResponseWriter, r *http.Request) {
 		Providers: toView(h.statuses()),
 		CredPath:  CredentialsPath,
 	}
+
+	// ===============================
+	// the status line is already sent by the time a template error surfaces,
+	// so the only useful place left to report it is the log
 	if err := pageTmpl.Execute(w, data); err != nil {
 		h.logf("rendering sign-in page: %v", err)
 	}
 }
 
-type provStatus struct {
-	Name      string
-	Display   string
-	SignedIn  bool
-	CanSignIn bool
-	Detail    string
-}
+// =============================================================================
+//  toView - turns provider status into the words the page shows
+// =============================================================================
 
+// toView converts each provider's status into its rendered form.
 func toView(in []provider.AuthStatus) []provStatus {
+	// ===============================
+	// one row per provider, so the length is known up front
 	out := make([]provStatus, 0, len(in))
+
 	for _, s := range in {
+		// ===============================
+		// the fields the page reads straight through, unchanged
 		v := provStatus{
 			Name:      s.Provider,
 			Display:   s.DisplayName,
 			SignedIn:  s.SignedIn,
 			CanSignIn: s.CanSignIn,
 		}
+
+		// ================================================
+		// the detail line: the most useful thing we can say about this
+		// provider right now, in the order that matters to the user
+		// ================================================
 		switch {
+		// ===============================
+		// a broken credential is worth more than a plan name, so it wins
 		case s.Error != "":
 			v.Detail = s.Error
+
+		// ===============================
+		// the plan is what tells the user which models this account reaches
 		case s.SignedIn && s.Plan != "":
 			v.Detail = "plan: " + s.Plan
+
+		// ===============================
+		// with no plan to show, where the credential came from is the next
+		// most useful fact
 		case s.SignedIn:
 			v.Detail = s.Source
+
+		// ===============================
+		// an invitation to press Connect
 		case s.CanSignIn:
 			v.Detail = "not signed in"
+
+		// ===============================
+		// the provider carries its own credential, so the empty row is
+		// correct rather than a missing sign-in
 		default:
 			v.Detail = "no sign-in needed"
 		}
+
+		// ===============================
+		// the row is complete and joins the list in registry order
 		out = append(out, v)
 	}
+
+	// ===============================
+	// return the value
 	return out
 }
-
-var pageTmpl = template.Must(template.New("auth").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>subc — accounts</title>
-<style>
- :root{color-scheme:light dark;--bg:#fafaf9;--fg:#1c1917;--mut:#78716c;
-       --line:#e7e5e4;--card:#fff;--ok:#15803d;--accent:#1c1917;--accfg:#fff}
- @media (prefers-color-scheme:dark){:root{--bg:#1c1917;--fg:#e7e5e4;--mut:#a8a29e;
-       --line:#292524;--card:#232020;--ok:#4ade80;--accent:#e7e5e4;--accfg:#1c1917}}
- *{box-sizing:border-box}
- body{margin:0;padding:2rem 1rem;background:var(--bg);color:var(--fg);
-      font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
- main{max-width:34rem;margin:0 auto}
- h1{font-size:1.35rem;margin:0 0 .25rem}
- .sub{color:var(--mut);margin:0 0 1.75rem;font-size:.9rem}
- .row{display:flex;gap:1rem;align-items:center;justify-content:space-between;
-      padding:1rem;border:1px solid var(--line);border-radius:.6rem;
-      background:var(--card);margin-bottom:.75rem}
- .who{min-width:0}
- .nm{font-weight:600}
- .dt{color:var(--mut);font-size:.82rem;overflow-wrap:anywhere}
- .dt.ok{color:var(--ok)}
- button{font:inherit;padding:.45rem .9rem;border-radius:.4rem;cursor:pointer;
-        border:1px solid var(--line);background:transparent;color:var(--fg);white-space:nowrap}
- button.primary{background:var(--accent);color:var(--accfg);border-color:var(--accent)}
- button:disabled{opacity:.5;cursor:default}
- .note{margin-top:1.5rem;font-size:.82rem;color:var(--mut)}
- .note code{background:var(--line);padding:.1rem .3rem;border-radius:.25rem}
- #msg{margin:0 0 1rem;padding:.7rem .9rem;border-radius:.5rem;
-      border:1px solid var(--line);background:var(--card);font-size:.88rem}
- #msg[hidden]{display:none}
- .manual{margin-top:.6rem;display:flex;gap:.5rem}
- .manual input{flex:1;min-width:0;font:inherit;padding:.45rem .6rem;
-   border:1px solid var(--line);border-radius:.4rem;background:var(--bg);color:var(--fg)}
-</style></head>
-<body><main>
-<h1>Accounts</h1>
-<p class="sub">Sign in once here. subc keeps the credential and refreshes it — no vendor CLI needed.</p>
-
-<p id="msg" hidden></p>
-
-{{range .Providers}}
-<div class="row" data-provider="{{.Name}}">
-  <div class="who">
-    <div class="nm">{{.Display}}</div>
-    <div class="dt {{if .SignedIn}}ok{{end}}">{{if .SignedIn}}Signed in — {{end}}{{.Detail}}</div>
-  </div>
-  <div>
-  {{if .CanSignIn}}
-    {{if .SignedIn}}
-      <button data-act="logout">Sign out</button>
-    {{else}}
-      <button class="primary" data-act="login">Connect</button>
-    {{end}}
-  {{end}}
-  </div>
-</div>
-{{end}}
-
-<p class="note">Credentials are stored in <code>{{.CredPath}}</code>, readable only by you.
-Signing out here removes only what subc saved; a vendor CLI's own login is left alone.</p>
-</main>
-
-<script>
-const msg = document.getElementById('msg');
-function say(text, isError) {
-  msg.textContent = text;
-  msg.hidden = !text;
-  msg.style.borderColor = isError ? '#dc2626' : '';
-}
-
-async function call(url, body) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(body || {})
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || ('request failed: ' + res.status));
-  return data;
-}
-
-async function login(name, row, btn) {
-  btn.disabled = true;
-  say('Opening the provider sign-in page…');
-  try {
-    const started = await call('/auth/' + name + '/start');
-    window.open(started.auth_url, '_blank', 'noopener');
-    say('Finish signing in in the new tab. This page will update when it completes.');
-
-    // The callback lands on the provider's fixed loopback port, which the
-    // server owns; we just wait for it to report the outcome.
-    await call2('/auth/' + name + '/wait');
-    say('Signed in. Reloading…');
-    setTimeout(() => location.reload(), 600);
-  } catch (err) {
-    say(err.message, true);
-    btn.disabled = false;
-  }
-}
-
-// wait is a GET that blocks; keep it separate so the POST helper stays simple.
-async function call2(url) {
-  const res = await fetch(url);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || ('sign-in did not complete: ' + res.status));
-  return data;
-}
-
-async function logout(name, btn) {
-  btn.disabled = true;
-  try {
-    await call('/auth/' + name + '/logout');
-    location.reload();
-  } catch (err) {
-    say(err.message, true);
-    btn.disabled = false;
-  }
-}
-
-document.querySelectorAll('button[data-act]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const row = btn.closest('.row');
-    const name = row.dataset.provider;
-    if (btn.dataset.act === 'login') login(name, row, btn);
-    else logout(name, btn);
-  });
-});
-</script>
-</body></html>
-`))

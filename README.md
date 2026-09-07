@@ -188,12 +188,25 @@ if you try. Anyone who reaches the port spends your subscription. When a key is
 set, the `/auth` page accepts it as `?key=...` since a browser cannot send a
 header.
 
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | How the program is put together, the design patterns used and why, the module map, and the known warts |
+| [`docs/TESTING.md`](docs/TESTING.md) | Testing strategy, what each level of test is for, honest coverage figures, and what is *not* tested |
+| [`docs/LYRA_CODE_STYLE.md`](docs/LYRA_CODE_STYLE.md) | The commenting and file-layout specification every file in this repository follows. Self-contained — hand it to a person or another tool and they have everything they need |
+
 ## Development
 
 ```sh
 go test -race ./...  # translation, OAuth, credential and surface tests; no network
 go vet ./...
+gofmt -l ./cmd ./internal
 ```
+
+Every source file follows `docs/LYRA_CODE_STYLE.md`: a fixed attribution header,
+three banner levels distinguished by rule length, a comment above each step
+saying *why* it exists, and one responsibility per file.
 
 The `mock` provider answers with no network or credentials — useful for
 testing an app's integration before pointing it at a real subscription:

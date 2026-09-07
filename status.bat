@@ -1,7 +1,18 @@
 @echo off
-REM Show whether subc is running, and the tail of its log.
+REM =============================================================================
+REM Created by    : DR_OK
+REM Copyright (c) : Turing Logic LTD
+REM Created using : LYRA
+REM =============================================================================
+REM File          : status.bat
+REM Purpose       : Report whether subc is running, and show the tail of its log
+REM =============================================================================
 
 setlocal EnableDelayedExpansion
+
+REM =============================================================================
+REM  Paths - resolved from this script's own location, matching start.bat
+REM =============================================================================
 
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
@@ -9,8 +20,18 @@ if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 set "PIDFILE=%ROOT%\run\subc.pid"
 set "LOG=%ROOT%\logs\subc.log"
 set "CRASH=%ROOT%\logs\subc.crash.log"
+
+REM ===============================
+REM the address to probe; override when the config binds somewhere else
 if not defined SUBC_LISTEN set "SUBC_LISTEN=127.0.0.1:11434"
 
+REM =============================================================================
+REM  Is it running
+REM =============================================================================
+
+REM ===============================
+REM a pid file naming a live task is the only proof that it is running; a file
+REM naming a dead one is worth calling out, since start.bat will mention it too
 if exist "%PIDFILE%" (
   set /p PID=<"%PIDFILE%"
   tasklist /FI "PID eq !PID!" 2>nul | find "!PID!" >nul
@@ -24,15 +45,30 @@ if exist "%PIDFILE%" (
   echo subc: not running
 )
 
+REM =============================================================================
+REM  Is it answering
+REM =============================================================================
+
+REM ===============================
+REM the health body distinguishes "up but nothing signed in" from "up and
+REM ready", which the pid alone cannot tell you
 echo.
 echo health ^(http://%SUBC_LISTEN%/health^):
 powershell -NoProfile -Command ^
   "try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 'http://%SUBC_LISTEN%/health').Content } catch { '  no answer' }"
 
+REM =============================================================================
+REM  What it said
+REM =============================================================================
+
+REM ===============================
+REM a non-empty crash file is the strongest signal available and so comes first
 powershell -NoProfile -Command ^
   "if ((Test-Path '%CRASH%') -and ((Get-Item '%CRASH%').Length -gt 0)) {" ^
   "  ''; '--- last 10 lines of %CRASH% ---'; Get-Content '%CRASH%' -Tail 10 }"
 
+REM ===============================
+REM the tail of the normal log covers the ordinary case: what it has been doing
 powershell -NoProfile -Command ^
   "if (Test-Path '%LOG%') { ''; '--- last 20 lines of %LOG% ---'; Get-Content '%LOG%' -Tail 20 }" ^
   "else { ''; 'No log yet at %LOG%' }"

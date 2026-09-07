@@ -1,50 +1,139 @@
+// =============================================================================
+// Created by    : DR_OK
+// Copyright (c) : Turing Logic LTD
+// Created using : LYRA
+// =============================================================================
+// File          : internal/provider/anthropic/provider.go
+// Purpose       : Construction and identity of the Claude subscription provider
+// =============================================================================
+
 // Package anthropic serves a Claude subscription through the Messages API,
 // reusing the OAuth credential that Claude Code already stores on this machine.
 package anthropic
 
 import (
-	"bytes"
+	// ===============================
+	// standard library
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 
+	// ===============================
+	// own libraries
 	"github.com/idrak/subc/internal/core"
 	"github.com/idrak/subc/internal/credstore"
 )
 
+// =============================================================================
+//  upstream constants - fixed by Anthropic, not by this server's configuration
+// =============================================================================
+
 const (
-	defaultBaseURL   = "https://api.anthropic.com"
-	oauthTokenURL    = "https://console.anthropic.com/v1/oauth/token"
-	oauthClientID    = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
-	apiVersion       = "2023-06-01"
-	oauthBeta        = "oauth-2025-04-20"
+	// ===============================
+	// where the Messages API lives when the operator has not pointed us at a
+	// proxy or a test double
+	defaultBaseURL = "https://api.anthropic.com"
+
+	// ===============================
+	// the refresh grant is served by the console host, not by the API host
+	oauthTokenURL = "https://console.anthropic.com/v1/oauth/token"
+
+	// ===============================
+	// Anthropic's public client registration for Claude Code; a subscription
+	// token is only ever issued to this client id
+	oauthClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+
+	// ===============================
+	// pins the wire format the request builder writes and the pump reads
+	apiVersion = "2023-06-01"
+
+	// ===============================
+	// the beta flag that lets a subscription OAuth token stand in for an API key
+	oauthBeta = "oauth-2025-04-20"
+
+	// ===============================
+	// callers are allowed to omit a limit, but the API insists on one
 	defaultMaxTokens = 8192
 )
 
+// =============================================================================
+//  Options - everything an operator can vary about this provider
+// =============================================================================
+
 type Options struct {
-	BaseURL  string
-	Models   []core.Model
+	// ================================================
+	// points the adapter at a proxy or a test double instead of the real API
+	BaseURL string
+
+	// ================================================
+	// overrides the built-in catalogue when the operator declares models in
+	// config
+	Models []core.Model
+
+	// ================================================
+	// where Claude Code's own dotfile credential is looked for
 	CredPath string
+
+	// ================================================
+	// the slot this server writes to after its own sign-in, kept separate from
+	// Claude Code's file so the two never overwrite each other
+
 	// CredentialsPath overrides this server's own credential file.
 	CredentialsPath string
-	APIKey          string // an explicit key bypasses the OAuth path entirely
-	Debug           bool
-	HTTPClient      *http.Client
+
+	// ================================================
+	// an explicit key bypasses the OAuth path entirely
+	APIKey string
+
+	// ================================================
+	// turns on logging of events the pump could not parse
+	Debug bool
+
+	// ================================================
+	// lets a caller supply a pre-configured client, chiefly for tests
+	HTTPClient *http.Client
 }
 
+// =============================================================================
+//  Provider - one configured Claude adapter, safe to share across requests
+// =============================================================================
+
 type Provider struct {
-	opts   Options
-	hc     *http.Client
-	store  *credstore.Store
-	own    credstore.SubcFile
+	// ================================================
+	// the options this provider was built from, consulted on every request
+	opts Options
+
+	// ================================================
+	// a single client so connections are pooled across streams
+	hc *http.Client
+
+	// ================================================
+	// resolves and refreshes whichever credential is available
+	store *credstore.Store
+
+	// ================================================
+	// this server's own credential slot, the only one it may write to
+	own credstore.SubcFile
+
+	// ================================================
+	// the catalogue already normalised, so Models can hand it back as is
 	models []core.Model
 }
 
+// =============================================================================
+//  New - builds a Provider from Options, filling in every default it needs
+// =============================================================================
+
 func New(opts Options) *Provider {
+	// ================================================
+	// transport
+	// ================================================
+
+	// ===============================
+	// only build a client when the caller did not supply one; the timeouts are
+	// generous because a streamed completion holds the response open for a long
+	// time and a short deadline would cut answers off mid-sentence
 	hc := opts.HTTPClient
 	if hc == nil {
 		hc = &http.Client{Transport: &http.Transport{
@@ -57,10 +146,20 @@ func New(opts Options) *Provider {
 		}}
 	}
 
+	// ================================================
+	// catalogue
+	// ================================================
+
+	// ===============================
+	// an operator who declared no models gets the built-in list
 	models := opts.Models
 	if len(models) == 0 {
 		models = defaultModels
 	}
+
+	// ===============================
+	// every advertised model has to name this provider, and a model that does
+	// not declare a separate upstream id is sent under its own id
 	normalised := make([]core.Model, 0, len(models))
 	for _, m := range models {
 		m.Provider = "claude"
@@ -69,6 +168,10 @@ func New(opts Options) *Provider {
 		}
 		normalised = append(normalised, m)
 	}
+
+	// ================================================
+	// credentials
+	// ================================================
 
 	// Prefer a credential this server obtained itself; otherwise fall back to
 	// Claude Code's own, which lives in the macOS Keychain when it can and in
@@ -80,6 +183,9 @@ func New(opts Options) *Provider {
 		credstore.AnthropicFile{Path: opts.CredPath},
 	}}
 
+	// ===============================
+	// the store owns both lookup and refresh, so the request path never has to
+	// think about which source the token came from
 	return &Provider{
 		opts:   opts,
 		hc:     hc,
@@ -89,176 +195,50 @@ func New(opts Options) *Provider {
 	}
 }
 
+// =============================================================================
+//  Name - the identifier this provider is addressed by in routes and config
+// =============================================================================
+
 func (p *Provider) Name() string { return "claude" }
+
+// =============================================================================
+//  Models - the advertised catalogue, already normalised at construction
+// =============================================================================
 
 func (p *Provider) Models(context.Context) ([]core.Model, error) { return p.models, nil }
 
+// =============================================================================
+//  Health - reports whether this provider could serve a request right now
+// =============================================================================
+
 func (p *Provider) Health(ctx context.Context) error {
+	// ===============================
+	// an explicit API key needs no resolution, so there is nothing that can be
+	// unhealthy about it
 	if p.opts.APIKey != "" {
 		return nil
 	}
+
+	// ===============================
+	// health is exactly the question of whether a usable token can be produced,
+	// which is what resolving one answers
 	_, err := p.store.Token(ctx)
 	return err
 }
 
+// =============================================================================
+//  baseURL - the host every request is sent to
+// =============================================================================
+
 func (p *Provider) baseURL() string {
+	// ===============================
+	// the trailing slash is trimmed because callers append a rooted path and
+	// two slashes would not route
 	if p.opts.BaseURL != "" {
 		return strings.TrimRight(p.opts.BaseURL, "/")
 	}
+
+	// ===============================
+	// nothing configured means the real service
 	return defaultBaseURL
-}
-
-func (p *Provider) Chat(ctx context.Context, req *core.Request) (core.Stream, error) {
-	usingOAuth := p.opts.APIKey == ""
-
-	body, err := buildRequest(req, req.Model, usingOAuth, defaultMaxTokens)
-	if err != nil {
-		return nil, err
-	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-
-	resp, err := p.send(ctx, payload, false)
-	if err != nil {
-		return nil, err
-	}
-
-	streamCtx, cancel := context.WithCancel(ctx)
-	stream, emit, finish := core.NewStream(streamCtx, cancel, resp.Body.Close)
-	go p.pump(streamCtx, resp, req.Model, emit, finish)
-	return stream, nil
-}
-
-func (p *Provider) send(ctx context.Context, payload []byte, retried bool) (*http.Response, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL()+"/v1/messages", bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	httpReq.Header.Set("anthropic-version", apiVersion)
-	httpReq.Header.Set("User-Agent", "subc/0.1")
-
-	if p.opts.APIKey != "" {
-		httpReq.Header.Set("x-api-key", p.opts.APIKey)
-	} else {
-		tok, err := p.store.Token(ctx)
-		if err != nil {
-			return nil, core.Wrap(err, 401, "credential_unavailable",
-				"no Claude credential is available; sign in at /auth or run `subc login claude`")
-		}
-		httpReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-		httpReq.Header.Set("anthropic-beta", oauthBeta)
-	}
-
-	resp, err := p.hc.Do(httpReq)
-	if err != nil {
-		return nil, core.Wrap(err, 502, "upstream_unreachable", "could not reach "+p.baseURL())
-	}
-
-	if resp.StatusCode == http.StatusUnauthorized && !retried && p.opts.APIKey == "" {
-		resp.Body.Close()
-		p.store.Invalidate()
-		if _, err := p.store.ForceRefresh(ctx); err != nil {
-			return nil, core.Wrap(err, 401, "credential_expired",
-				"the Claude credential is expired and could not be refreshed; sign in again at /auth or with `subc login claude`")
-		}
-		return p.send(ctx, payload, true)
-	}
-
-	if resp.StatusCode >= 400 {
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		return nil, upstreamError(resp.StatusCode, raw)
-	}
-	return resp, nil
-}
-
-func upstreamError(status int, raw []byte) *core.Error {
-	var parsed struct {
-		Error struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	_ = json.Unmarshal(raw, &parsed)
-
-	msg := parsed.Error.Message
-	if msg == "" {
-		msg = strings.TrimSpace(string(raw))
-	}
-	if msg == "" {
-		msg = http.StatusText(status)
-	}
-	code := parsed.Error.Type
-	if code == "" {
-		code = fmt.Sprintf("http_%d", status)
-	}
-	return &core.Error{
-		Status:    status,
-		Code:      code,
-		Type:      parsed.Error.Type,
-		Message:   msg,
-		Provider:  "claude",
-		Retryable: status == 429 || status >= 500,
-		Upstream:  string(raw),
-	}
-}
-
-// newRefresher exchanges the Claude Code refresh token for a new access token.
-func newRefresher(hc *http.Client) credstore.Refresher {
-	return func(ctx context.Context, refreshToken string) (credstore.Token, error) {
-		body, _ := json.Marshal(map[string]string{
-			"grant_type":    "refresh_token",
-			"refresh_token": refreshToken,
-			"client_id":     oauthClientID,
-		})
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, oauthTokenURL, bytes.NewReader(body))
-		if err != nil {
-			return credstore.Token{}, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-
-		resp, err := hc.Do(req)
-		if err != nil {
-			return credstore.Token{}, err
-		}
-		defer resp.Body.Close()
-
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		var out struct {
-			AccessToken  string `json:"access_token"`
-			RefreshToken string `json:"refresh_token"`
-			ExpiresIn    int    `json:"expires_in"`
-			Scope        string `json:"scope"`
-			Error        string `json:"error"`
-			ErrorDesc    string `json:"error_description"`
-		}
-		_ = json.Unmarshal(raw, &out)
-
-		if resp.StatusCode != http.StatusOK || out.AccessToken == "" {
-			msg := out.ErrorDesc
-			if msg == "" {
-				msg = out.Error
-			}
-			if msg == "" {
-				msg = strings.TrimSpace(string(raw))
-			}
-			return credstore.Token{}, fmt.Errorf("oauth refresh failed (%d): %s", resp.StatusCode, msg)
-		}
-
-		tok := credstore.Token{AccessToken: out.AccessToken, RefreshToken: out.RefreshToken}
-		if out.ExpiresIn > 0 {
-			tok.Expires = time.Now().Add(time.Duration(out.ExpiresIn) * time.Second)
-		}
-		if out.Scope != "" {
-			tok.Scopes = strings.Fields(out.Scope)
-		}
-		return tok, nil
-	}
 }

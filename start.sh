@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# Start subc in the background, with its log kept on disk.
+# =============================================================================
+# Created by    : DR_OK
+# Copyright (c) : Turing Logic LTD
+# Created using : LYRA
+# =============================================================================
+# File          : start.sh
+# Purpose       : Start subc in the background with its log kept on disk
+# =============================================================================
 #
 #   ./start.sh                 build if needed, then start
 #   ./start.sh --rebuild       force a rebuild first
@@ -9,50 +16,105 @@
 # Environment:
 #   SUBC_LISTEN   address to health-check after starting (default 127.0.0.1:11434)
 #   SUBC_CONFIG   config file to use (default ./config.json if present)
+#
+# =============================================================================
 
+# ===============================
+# fail on an unset variable, a failed command, or a broken pipe, so a partial
+# start never looks like a successful one
 set -euo pipefail
 
+# =============================================================================
+#  Paths - everything is resolved relative to this script, not to the caller's
+#  working directory, so the script works from anywhere
+# =============================================================================
+
+# ===============================
+# the directory holding this script is the project root
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
+# ================================================
+# the built binary
 BIN="$ROOT/subc"
+
+# ================================================
+# where the server log and the crash capture live
 LOG_DIR="$ROOT/logs"
-RUN_DIR="$ROOT/run"
 LOG="$LOG_DIR/subc.log"
+
+# ================================================
+# the crash file holds only what the process wrote before logging was set up,
+# plus panics; --quiet below is what keeps the normal log out of it
 CRASH="$LOG_DIR/subc.crash.log"
+
+# ================================================
+# the pid file is how stop.sh and status.sh find the running server
+RUN_DIR="$ROOT/run"
 PID_FILE="$RUN_DIR/subc.pid"
 
+# ================================================
+# the address we probe after starting; override it when the config binds
+# somewhere other than the default
 LISTEN="${SUBC_LISTEN:-127.0.0.1:11434}"
 
+# =============================================================================
+#  Arguments
+# =============================================================================
+
+# ===============================
+# defaults: build only when needed, run in the background
 REBUILD=0
 FOREGROUND=0
 EXTRA=()
+
+# ===============================
+# walk the arguments; anything after -- is forwarded to `subc serve` untouched
 while [ $# -gt 0 ]; do
   case "$1" in
-    --rebuild)    REBUILD=1; shift ;;
+    --rebuild)       REBUILD=1; shift ;;
     --foreground|-f) FOREGROUND=1; shift ;;
-    --)           shift; EXTRA=("$@"); break ;;
-    -h|--help)    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *)            EXTRA+=("$1"); shift ;;
+    --)              shift; EXTRA=("$@"); break ;;
+    -h|--help)       sed -n '11,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *)               EXTRA+=("$1"); shift ;;
   esac
 done
 
+# ===============================
+# both directories must exist before anything writes into them
 mkdir -p "$LOG_DIR" "$RUN_DIR"
 
-# --- refuse to start twice -------------------------------------------------
+# =============================================================================
+#  Refuse to start twice
+# =============================================================================
+
+# ===============================
+# a pid file may be left behind by a crash, so its presence alone proves
+# nothing; the process it names has to actually exist
 if [ -f "$PID_FILE" ]; then
   OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+
+  # ===============================
+  # signal 0 tests whether we may signal the process, without sending anything
   if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
     echo "subc is already running (pid $OLD_PID)."
     echo "Stop it first with ./stop.sh, or use ./status.sh to check on it."
     exit 1
   fi
-  # The recorded process is gone; the file is stale.
+
+  # ===============================
+  # the recorded process is gone, so the file is stale and safe to clear
   echo "Clearing a stale pid file (pid $OLD_PID is not running)."
   rm -f "$PID_FILE" || true
 fi
 
-# --- build if needed -------------------------------------------------------
+# =============================================================================
+#  Build if needed
+# =============================================================================
+
+# ===============================
+# rebuild when asked, when there is no binary, or when a source file is newer
+# than the one we have
 need_build=$REBUILD
 if [ ! -x "$BIN" ]; then
   need_build=1
@@ -61,39 +123,83 @@ elif [ -n "$(find "$ROOT/cmd" "$ROOT/internal" -name '*.go' -newer "$BIN" -print
   need_build=1
 fi
 
+# ===============================
+# a missing Go toolchain is only fatal when we actually have to compile; a
+# prebuilt binary copied into place is a legitimate way to run this
 if [ "$need_build" -eq 1 ]; then
-  command -v go >/dev/null 2>&1 || { echo "Go is not installed, and $BIN does not exist. Install Go, or copy a built binary here." >&2; exit 1; }
+  command -v go >/dev/null 2>&1 || {
+    echo "Go is not installed, and $BIN does not exist." >&2
+    echo "Install Go, or copy a built binary here." >&2
+    exit 1
+  }
   echo "Building..."
   go build -trimpath -o "$BIN" ./cmd/subc
 fi
 
-# --- config ----------------------------------------------------------------
+# =============================================================================
+#  Assemble the command line
+# =============================================================================
+
+# ===============================
+# --log is always passed, so a backgrounded server always leaves a trail
 ARGS=(serve --log "$LOG")
+
+# ===============================
+# an explicit SUBC_CONFIG wins; otherwise a config.json beside this script is
+# picked up automatically
 if [ -n "${SUBC_CONFIG:-}" ]; then
   ARGS+=(--config "$SUBC_CONFIG")
 elif [ -f "$ROOT/config.json" ]; then
   ARGS+=(--config "$ROOT/config.json")
 fi
+
+# ===============================
+# forward the caller's own flags last, so they override anything above
 if [ ${#EXTRA[@]} -gt 0 ]; then
   ARGS+=("${EXTRA[@]}")
 fi
 
-# --- foreground ------------------------------------------------------------
+# =============================================================================
+#  Foreground
+# =============================================================================
+
+# ===============================
+# exec replaces this shell, so Ctrl-C reaches the server directly rather than
+# killing the wrapper and orphaning it
 if [ "$FOREGROUND" -eq 1 ]; then
   echo "Running in the foreground. Ctrl-C to stop. Log: $LOG"
   exec "$BIN" "${ARGS[@]}"
 fi
 
-# --- background ------------------------------------------------------------
+# =============================================================================
+#  Background
+# =============================================================================
+
+# ===============================
 # --quiet keeps the console stream out of the crash file, so that file holds
-# only panics and failures that happen before logging is set up.
+# only panics and failures that happen before logging is set up
 nohup "$BIN" "${ARGS[@]}" --quiet >>"$CRASH" 2>&1 &
+
+# ===============================
+# record the pid immediately, so a stop works even if the health probe below
+# never succeeds
 PID=$!
 echo "$PID" > "$PID_FILE"
 
-# --- wait for it to answer -------------------------------------------------
+# =============================================================================
+#  Wait for it to answer
+# =============================================================================
+
 printf 'Starting subc (pid %s)' "$PID"
+
+# ===============================
+# poll for up to ten seconds; a server that binds a port and reads a config is
+# ready in well under that
 for _ in $(seq 1 40); do
+
+  # ===============================
+  # a process that has already exited will never answer, so stop waiting and
+  # show what it said on the way out
   if ! kill -0 "$PID" 2>/dev/null; then
     echo
     echo "subc exited during startup. Last lines of $CRASH:" >&2
@@ -101,17 +207,30 @@ for _ in $(seq 1 40); do
     rm -f "$PID_FILE" || true
     exit 1
   fi
+
+  # ===============================
+  # curl is not guaranteed to be installed; without it we simply skip the probe
+  # and report on the process alone
   if command -v curl >/dev/null 2>&1; then
     HEALTH="$(curl -fsS --max-time 1 "http://$LISTEN/health" 2>/dev/null || true)"
+
+    # ===============================
+    # any answer at all means the server is up; the body then says whether a
+    # provider is actually usable yet
     if [ -n "$HEALTH" ]; then
       echo
       echo "subc is running."
+
+      # ===============================
+      # signing in happens after startup, so an idle server is a normal state
+      # worth naming rather than an error
       case "$HEALTH" in
         *'"status":"no_credentials"'*|*'"status":"no_providers"'*)
           echo "  no provider is signed in yet — open http://$LISTEN/auth or run: ./subc login codex" ;;
         *'"status":"degraded"'*)
           echo "  some providers are not signed in — see ./subc auth" ;;
       esac
+
       echo "  sign in:    http://$LISTEN/auth"
       echo "  OpenAI URL: http://$LISTEN/v1"
       echo "  Ollama URL: http://$LISTEN"
@@ -120,19 +239,31 @@ for _ in $(seq 1 40); do
       exit 0
     fi
   fi
+
+  # ===============================
+  # one dot per attempt, so a slow start looks like progress rather than a hang
   printf '.'
   sleep 0.25
 done
 
 echo
+
+# =============================================================================
+#  Ran out of patience
+# =============================================================================
+
+# ===============================
+# alive but silent almost always means the config binds an address other than
+# the one we probed, which is the user's to correct rather than an error
 if kill -0 "$PID" 2>/dev/null; then
-  # It is alive but not answering on the address we probed, which usually
-  # means the config binds somewhere else.
   echo "subc is running (pid $PID) but did not answer on http://$LISTEN/health."
   echo "If your config uses a different address, set SUBC_LISTEN to match."
   echo "Log: $LOG"
   exit 0
 fi
+
+# ===============================
+# dead and silent: the crash file is the only place the reason can be
 echo "subc failed to start. See $CRASH" >&2
 rm -f "$PID_FILE" || true
 exit 1

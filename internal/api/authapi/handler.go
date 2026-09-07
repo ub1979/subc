@@ -1,262 +1,155 @@
+// =============================================================================
+// Created by    : DR_OK
+// Copyright (c) : Turing Logic LTD
+// Created using : LYRA
+// =============================================================================
+// File          : internal/api/authapi/handler.go
+// Purpose       : The handler that owns the sign-ins still in flight
+// =============================================================================
+
 // Package authapi exposes sign-in over HTTP, so that obtaining a credential
 // needs nothing but a browser — no vendor CLI, no shell.
 package authapi
 
 import (
-	"context"
-	"encoding/json"
+	// ===============================
+	// standard library
 	"fmt"
 	"log"
 	"net/http"
 	"sync"
 	"time"
 
-	"github.com/idrak/subc/internal/credstore"
+	// ===============================
+	// own libraries
 	"github.com/idrak/subc/internal/oauth"
 	"github.com/idrak/subc/internal/provider"
 )
+
+// =============================================================================
+//  sessionTTL - how long a started sign-in stays claimable
+// =============================================================================
 
 // sessionTTL bounds how long a started sign-in stays claimable. It matches the
 // window the providers' own authorization codes stay valid.
 const sessionTTL = 10 * time.Minute
 
-type Handler struct {
-	Registry *provider.Registry
-	Logger   *log.Logger
+// =============================================================================
+//  Handler - serves the sign-in routes for the providers in the registry
+// =============================================================================
 
-	mu       sync.Mutex
+// Handler serves the sign-in routes for every provider the registry holds.
+type Handler struct {
+	// ================================================
+	// the providers a caller may sign in to; the server supplies it
+	Registry *provider.Registry
+
+	// ================================================
+	// optional, so a handler built without one still serves every route
+	Logger *log.Logger
+
+	// ================================================
+	// the callback goroutine and the routes both reach the map below, so
+	// every read and write of it is taken under this lock
+	mu sync.Mutex
+
+	// ================================================
+	// at most one sign-in per provider, because the provider's callback port
+	// can only belong to one attempt at a time
 	sessions map[string]*pending
 }
 
+// =============================================================================
+//  pending - one sign-in that has been started but has not yet resolved
+// =============================================================================
+
+// pending is a sign-in that has been started and not yet resolved.
 type pending struct {
+	// ================================================
+	// holds the provider's callback port until it is closed
 	session *oauth.Session
-	done    chan struct{}
+
+	// ================================================
+	// closed once the outcome is known, which is what a waiting caller reads
+	done chan struct{}
+
+	// ================================================
+	// when the clock on sessionTTL started for this attempt
 	started time.Time
 
 	// Filled in once the flow resolves.
 	err error
 }
 
+// =============================================================================
+//  Register - wires the sign-in routes onto the server's mux
+// =============================================================================
+
+// Register attaches every sign-in route to mux.
 func (h *Handler) Register(mux *http.ServeMux) {
+	// ===============================
+	// the page is the whole point of the package: a browser on its own is
+	// enough to obtain a credential
 	mux.HandleFunc("GET /auth", h.page)
+
+	// ===============================
+	// what the page and any script read to learn who is already signed in
 	mux.HandleFunc("GET /auth/status", h.status)
+
+	// ===============================
+	// the two ends of a sign-in: begin one, then hand back the pasted code
+	// for the flows that cannot use a loopback callback
 	mux.HandleFunc("POST /auth/{provider}/start", h.start)
 	mux.HandleFunc("POST /auth/{provider}/complete", h.complete)
+
+	// ===============================
+	// drops only what subc saved, never the vendor CLI's own login
 	mux.HandleFunc("POST /auth/{provider}/logout", h.logout)
+
+	// ===============================
+	// a blocking read of the outcome, so a caller never has to poll hard
 	mux.HandleFunc("GET /auth/{provider}/wait", h.wait)
 }
 
-// ---- status ----
+// =============================================================================
+//  Sessions - how many sign-ins are in flight
+// =============================================================================
 
-func (h *Handler) statuses() []provider.AuthStatus {
-	out := []provider.AuthStatus{}
-	for _, p := range h.Registry.Providers() {
-		out = append(out, provider.Status(p))
-	}
-	return out
-}
-
-func (h *Handler) status(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"providers": h.statuses()})
-}
-
-// ---- start ----
-
-func (h *Handler) start(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("provider")
-	auth, _, err := h.authenticator(name)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
-		return
-	}
-	desc := auth.AuthDescriptor()
-	if desc == nil {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("%s does not need an interactive sign-in", name))
-		return
-	}
-
-	var body struct {
-		Manual bool `json:"manual"`
-	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body)
-
+// Sessions reports how many sign-ins are in flight; used by tests.
+func (h *Handler) Sessions() int {
+	// ===============================
+	// the map is shared with the callback goroutine, so even counting it
+	// happens under the lock
 	h.mu.Lock()
-	if h.sessions == nil {
-		h.sessions = map[string]*pending{}
-	}
-	// Starting again replaces any earlier attempt, so a user who closed the
-	// tab is not locked out by their own abandoned session holding the port.
-	if old, ok := h.sessions[name]; ok {
-		old.session.Close()
-		delete(h.sessions, name)
-	}
-	h.mu.Unlock()
+	defer h.mu.Unlock()
 
-	sess, err := oauth.Start(desc, body.Manual)
-	if err != nil {
-		writeErr(w, http.StatusConflict, err.Error())
-		return
-	}
-
-	p := &pending{session: sess, done: make(chan struct{}), started: time.Now()}
-	h.mu.Lock()
-	h.sessions[name] = p
-	h.mu.Unlock()
-
-	// For the loopback flow, wait for the callback in the background so the
-	// browser tab that started this does not have to stay open.
-	if !body.Manual {
-		go h.await(name, p, auth)
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"provider":     name,
-		"display_name": desc.DisplayName,
-		"auth_url":     sess.AuthURL,
-		"manual":       body.Manual,
-		"hint":         desc.Hint,
-		"expires_in":   int(sessionTTL.Seconds()),
-	})
+	// ===============================
+	// return the value
+	return len(h.sessions)
 }
 
-func (h *Handler) await(name string, p *pending, auth provider.Authenticator) {
-	defer close(p.done)
+// =============================================================================
+//  authenticator - the registry entry a sign-in route may act on
+// =============================================================================
 
-	tok, err := p.session.Wait(context.Background(), sessionTTL)
-	if err != nil {
-		p.err = err
-		h.logf("sign-in for %s failed: %v", name, err)
-		return
-	}
-	if err := auth.SaveToken(tok); err != nil {
-		p.err = fmt.Errorf("signed in, but the credential could not be saved: %w", err)
-		h.logf("saving %s credential: %v", name, err)
-		return
-	}
-	h.logf("signed in to %s", name)
-}
-
-// wait lets a client block until a started sign-in resolves, so a CLI or a
-// page can show the outcome without polling hard.
-func (h *Handler) wait(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("provider")
-
-	h.mu.Lock()
-	p, ok := h.sessions[name]
-	h.mu.Unlock()
-	if !ok {
-		writeErr(w, http.StatusNotFound, "no sign-in is in progress for "+name)
-		return
-	}
-
-	select {
-	case <-p.done:
-		h.mu.Lock()
-		delete(h.sessions, name)
-		h.mu.Unlock()
-		if p.err != nil {
-			writeErr(w, http.StatusBadRequest, p.err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"signed_in": true, "provider": name})
-	case <-r.Context().Done():
-		return
-	case <-time.After(sessionTTL):
-		writeErr(w, http.StatusRequestTimeout, "timed out waiting for sign-in to complete")
-	}
-}
-
-// complete finishes a paste-the-code flow.
-func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("provider")
-	auth, _, err := h.authenticator(name)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
-		return
-	}
-
-	var body struct {
-		Code string `json:"code"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, "could not parse request body")
-		return
-	}
-
-	h.mu.Lock()
-	p, ok := h.sessions[name]
-	if ok {
-		delete(h.sessions, name)
-	}
-	h.mu.Unlock()
-	if !ok {
-		writeErr(w, http.StatusNotFound, "no sign-in is in progress for "+name+"; start one first")
-		return
-	}
-
-	tok, err := p.session.Complete(r.Context(), body.Code)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := auth.SaveToken(tok); err != nil {
-		writeErr(w, http.StatusInternalServerError, "signed in, but the credential could not be saved: "+err.Error())
-		return
-	}
-	h.logf("signed in to %s", name)
-	writeJSON(w, http.StatusOK, map[string]any{"signed_in": true, "provider": name})
-}
-
-func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("provider")
-	auth, _, err := h.authenticator(name)
-	if err != nil {
-		writeErr(w, http.StatusNotFound, err.Error())
-		return
-	}
-	if err := auth.Forget(); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	h.logf("signed out of %s", name)
-	writeJSON(w, http.StatusOK, map[string]any{"signed_in": false, "provider": name})
-}
-
+// authenticator looks up name and reports whether it can be signed in to.
 func (h *Handler) authenticator(name string) (provider.Authenticator, provider.Provider, error) {
+	// ===============================
+	// a name nobody registered is the caller's mistake, not a server fault
 	p, ok := h.Registry.Get(name)
 	if !ok {
 		return nil, nil, fmt.Errorf("no provider named %q", name)
 	}
+
+	// ===============================
+	// a provider may exist yet carry its own credential, in which case there
+	// is nothing here to sign in to
 	auth, ok := p.(provider.Authenticator)
 	if !ok {
 		return nil, nil, fmt.Errorf("provider %q does not support signing in", name)
 	}
+
+	// ===============================
+	// both views are returned: the sign-in half and the provider itself
 	return auth, p, nil
-}
-
-// Sessions reports how many sign-ins are in flight; used by tests.
-func (h *Handler) Sessions() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.sessions)
-}
-
-// CredentialsPath is shown on the page so the user knows what to back up or
-// delete. It is set by the server when building the handler.
-var CredentialsPath = credstore.SubcStorePath("")
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func writeErr(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]any{"error": msg})
-}
-
-func (h *Handler) logf(format string, a ...any) {
-	if h.Logger != nil {
-		h.Logger.Printf(format, a...)
-	}
 }
