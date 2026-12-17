@@ -13,6 +13,7 @@ import (
 	// ===============================
 	// standard library
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -27,7 +28,10 @@ import (
 
 func cmdModels(args []string) error {
 	fs := flag.NewFlagSet("models", flag.ContinueOnError)
-	cfg, _, err := loadConfig(fs, args, nil)
+	var asJSON *bool
+	cfg, _, err := loadConfig(fs, args, func(fs *flag.FlagSet) {
+		asJSON = fs.Bool("json", false, "print a JSON array instead of a table, for scripts")
+	})
 	if err != nil {
 		return err
 	}
@@ -51,6 +55,24 @@ func cmdModels(args []string) error {
 	// ================================================
 	// table phase: the names printed here are exactly what a client sends back
 	// as its "model", so they are shown provider-prefixed
+	// ===============================
+	// scripts want the names a client must send, which are the prefixed ones
+	if asJSON != nil && *asJSON {
+		type row struct {
+			Name          string   `json:"name"`
+			Provider      string   `json:"provider"`
+			ContextLength int      `json:"context_length"`
+			Capabilities  []string `json:"capabilities"`
+		}
+		rows := make([]row, 0, len(models))
+		for _, m := range models {
+			rows = append(rows, row{m.Provider + "/" + m.ID, m.Provider, m.ContextLen, m.Capabilities})
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rows)
+	}
+
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "MODEL\tPROVIDER\tCONTEXT\tCAPABILITIES")
 	for _, m := range models {

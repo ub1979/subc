@@ -103,7 +103,7 @@ Usage:
   subc logout  <provider>                                  remove subc's credential
   subc auth    [--config PATH]                             show sign-in state
   subc doctor  [--config PATH]                             check providers end to end
-  subc models  [--config PATH]                             list everything servable
+  subc models  [--config PATH] [--json]                    list everything servable
   subc init    [--config PATH] [--force]                   write a starter config
   subc version
 

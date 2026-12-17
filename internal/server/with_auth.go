@@ -33,9 +33,11 @@ func withAuth(key string, next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// ===============================
-		// a preflight carries no credentials by definition, and /health must
-		// stay probeable by a start script that has no key
-		if r.Method == http.MethodOptions || r.URL.Path == "/health" {
+		// a preflight carries no credentials by definition, /health must stay
+		// probeable by a start script that has no key, and the help page is
+		// static text that a browser has to be able to load before anyone can
+		// type a key into it
+		if r.Method == http.MethodOptions || r.URL.Path == "/health" || isHelpPage(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -74,3 +76,9 @@ func withAuth(key string, next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// =============================================================================
+//  isHelpPage - the one page served without a key
+// =============================================================================
+
+func isHelpPage(path string) bool { return path == "/help" || path == "/help/" }

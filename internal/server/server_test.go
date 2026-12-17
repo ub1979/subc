@@ -381,3 +381,26 @@ func TestNonLoopbackWithoutKeyIsRejected(t *testing.T) {
 		t.Fatal("expected validation to reject a public bind with no api_key")
 	}
 }
+
+// =============================================================================
+//  TestHelpPageNeedsNoKeyButTheAPIStillDoes
+// =============================================================================
+
+// The help page is static, so a browser must be able to load it before anyone
+// has typed a key into it; everything it calls must still be gated.
+func TestHelpPageNeedsNoKeyButTheAPIStillDoes(t *testing.T) {
+	cfg := mockConfig()
+	cfg.APIKey = "secret"
+	srv := newTestServer(t, cfg)
+
+	for path, want := range map[string]int{"/help": 200, "/v1/models": 401, "/auth/status": 401} {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s without a key: %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+}

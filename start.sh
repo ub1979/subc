@@ -13,6 +13,7 @@
 #   ./start.sh --foreground    run in this terminal instead (Ctrl-C to stop)
 #   ./start.sh --port 8080     use this port; fails if it is taken
 #   ./start.sh --listen ADDR   use this host:port; fails if it is taken
+#   ./start.sh --open          also open the help page in your browser
 #   ./start.sh -- --debug      pass anything after -- straight to `subc serve`
 #
 # With no port given, subc uses 11434 (or the config file's address) and, if
@@ -82,6 +83,7 @@ fi
 # defaults: build only when needed, run in the background
 REBUILD=0
 FOREGROUND=0
+OPEN_HELP=0
 EXTRA=()
 
 # ===============================
@@ -96,8 +98,9 @@ while [ $# -gt 0 ]; do
                      EXPLICIT="$2"; shift 2 ;;
     --listen=*)      EXPLICIT="${1#--listen=}"; shift ;;
     --foreground|-f) FOREGROUND=1; shift ;;
+    --open)          OPEN_HELP=1; shift ;;
     --)              shift; EXTRA=("$@"); break ;;
-    -h|--help)       sed -n '11,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)       sed -n '11,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)               EXTRA+=("$1"); shift ;;
   esac
 done
@@ -231,6 +234,17 @@ PID=$!
 echo "$PID" > "$PID_FILE"
 
 # =============================================================================
+#  open_url - hands a URL to whatever this system uses to open links
+# =============================================================================
+
+open_url() {
+  if command -v open >/dev/null 2>&1; then open "$1" >/dev/null 2>&1
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$1" >/dev/null 2>&1
+  else echo "  (no way to open a browser from here; open $1 yourself)"
+  fi
+}
+
+# =============================================================================
 #  Wait for it to answer
 # =============================================================================
 
@@ -288,8 +302,23 @@ for _ in $(seq 1 40); do
       echo "  sign in:    http://$LISTEN/auth"
       echo "  OpenAI URL: http://$LISTEN/v1"
       echo "  Ollama URL: http://$LISTEN"
+      echo "  help page:  http://$LISTEN/help   (models, copy-paste URLs, test the API)"
+      echo "  models:     ./subc models        (or: curl http://$LISTEN/v1/models)"
       echo "  log:        $LOG"
       echo "  stop with:  ./stop.sh"
+
+      # ===============================
+      # --open does it outright; otherwise ask, but only when a person is there
+      # to answer, so a script or cron job never waits on a prompt
+      if [ "$OPEN_HELP" -eq 1 ]; then
+        open_url "http://$LISTEN/help"
+      elif [ -t 0 ] && [ -t 1 ]; then
+        printf 'Open the help page in your browser? [y/N] (continuing in 8s) '
+        ANSWER=""
+        read -r -t 8 ANSWER || true
+        echo
+        case "$ANSWER" in [yY]*) open_url "http://$LISTEN/help" ;; esac
+      fi
       exit 0
     fi
   fi

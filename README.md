@@ -9,6 +9,7 @@ It speaks three wire formats at once, on one port:
 | Format | Routes |
 |---|---|
 | Accounts | `GET /auth` (sign-in page), `/auth/status` |
+| Help | `GET /help` (model list, copy-paste URLs, test box) |
 | OpenAI | `POST /v1/chat/completions`, `GET /v1/models` |
 | Anthropic | `POST /v1/messages` |
 | Ollama | `POST /api/chat`, `POST /api/generate`, `GET /api/tags`, `/api/show`, `/api/version`, `/api/ps` |
@@ -29,6 +30,12 @@ Windows:
 ```bat
 start.bat
 ```
+
+By default subc uses port 11434. If something else already holds it (a real
+Ollama, say), subc takes the next free port and prints the address it chose.
+To pin one, use `./start.sh --port 8080` (or `SUBC_PORT=8080`); a port you name
+yourself is never replaced, so if it is busy the start fails and says why.
+`status.sh` and `stop.sh` follow whichever port is in use.
 
 Then open <http://127.0.0.1:11434/auth> and press **Connect** to sign in.
 That is the whole setup — no vendor CLI, nothing to log into first.
@@ -65,6 +72,11 @@ A clean stop logs `stopped cleanly` — if that line is missing, it crashed, and
 
 Set `log_file`, `log_max_mb` and `log_keep` in the config to change any of
 this, or pass `--log PATH` directly.
+
+Once it is running, `http://127.0.0.1:11434/help` (or whichever port it printed)
+is a page that lists every model name, gives the URLs to paste into an app, and
+lets you send a test message. `./start.sh --open` opens it for you, and
+`./subc models` (add `--json` for scripts) lists the same names in a terminal.
 
 Point an app at it:
 
@@ -192,7 +204,9 @@ header.
 
 | Document | What it covers |
 |---|---|
+| [`docs/USAGE.md`](docs/USAGE.md) | One-page how-to: start, sign in, connect an app, stop — on macOS, Linux and Windows |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | How the program is put together, the design patterns used and why, the module map, and the known warts |
+| [`docs/LIVEKIT.md`](docs/LIVEKIT.md) | Using subc as the LLM behind a LiveKit voice agent: the URL to set, where the agent can run, and what to expect on a call |
 | [`docs/TESTING.md`](docs/TESTING.md) | Testing strategy, what each level of test is for, honest coverage figures, and what is *not* tested |
 | [`docs/LYRA_CODE_STYLE.md`](docs/LYRA_CODE_STYLE.md) | The commenting and file-layout specification every file in this repository follows. Self-contained — hand it to a person or another tool and they have everything they need |
 

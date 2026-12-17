@@ -11,6 +11,7 @@ REM
 REM   start.bat                 build if needed, then start
 REM   start.bat --rebuild       force a rebuild first
 REM   start.bat --foreground    run in this window instead (Ctrl-C to stop)
+REM   start.bat --open          also open the help page in your browser
 REM   start.bat --port 8080     use this port; fails if it is taken
 REM   start.bat --listen ADDR   use this host:port; fails if it is taken
 REM
@@ -78,12 +79,14 @@ REM ===============================
 REM defaults: build only when needed, run in the background
 set "REBUILD=0"
 set "FOREGROUND=0"
+set "OPENHELP=0"
 
 :parseargs
 if "%~1"=="" goto doneargs
 if /I "%~1"=="--rebuild"    set "REBUILD=1" & shift & goto parseargs
 if /I "%~1"=="--foreground" set "FOREGROUND=1" & shift & goto parseargs
 if /I "%~1"=="-f"           set "FOREGROUND=1" & shift & goto parseargs
+if /I "%~1"=="--open"       set "OPENHELP=1" & shift & goto parseargs
 if /I "%~1"=="--port"       set "EXPLICIT=127.0.0.1:%~2" & shift & shift & goto parseargs
 if /I "%~1"=="--listen"     set "EXPLICIT=%~2" & shift & shift & goto parseargs
 shift
@@ -248,8 +251,16 @@ if "%PROBE%"=="0" (
   echo   sign in:    http://%LISTEN%/auth
   echo   OpenAI URL: http://%LISTEN%/v1
   echo   Ollama URL: http://%LISTEN%
+  echo   help page:  http://%LISTEN%/help   ^(models, copy-paste URLs, test the API^)
+  echo   models:     subc.exe models        ^(or: curl http://%LISTEN%/v1/models^)
   echo   log:        %LOG%
   echo   stop with:  stop.bat
+
+  REM ===============================
+  REM --open does it outright; otherwise ask, defaulting to no after 8 seconds
+  if "%OPENHELP%"=="1" ( start "" "http://%LISTEN%/help" & exit /b 0 )
+  choice /C YN /N /T 8 /D N /M "Open the help page in your browser? [y/N] "
+  if not errorlevel 2 start "" "http://%LISTEN%/help"
   exit /b 0
 )
 

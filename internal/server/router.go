@@ -22,6 +22,7 @@ import (
 	// own packages
 	"github.com/idrak/subc/internal/api/anthropicapi"
 	"github.com/idrak/subc/internal/api/authapi"
+	"github.com/idrak/subc/internal/api/helpapi"
 	"github.com/idrak/subc/internal/api/ollamaapi"
 	"github.com/idrak/subc/internal/api/openaiapi"
 	"github.com/idrak/subc/internal/config"
@@ -50,6 +51,11 @@ func Router(cfg *config.Config, reg *provider.Registry, logger *log.Logger) http
 	// other's session
 	authapi.CredentialsPath = credstore.SubcStorePath(cfg.CredentialsPath)
 	(&authapi.Handler{Registry: reg, Logger: logger}).Register(mux)
+
+	// ================================================
+	// the help page: static, so it is served without a key even when api_key is
+	// set (see with_auth.go); every call it makes still needs the key
+	(&helpapi.Handler{}).Register(mux)
 
 	// ================================================
 	// probe phase: the two endpoints that answer "is anything there?"
