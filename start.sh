@@ -11,10 +11,16 @@
 #   ./start.sh                 build if needed, then start
 #   ./start.sh --rebuild       force a rebuild first
 #   ./start.sh --foreground    run in this terminal instead (Ctrl-C to stop)
+#   ./start.sh --port 8080     use this port; fails if it is taken
+#   ./start.sh --listen ADDR   use this host:port; fails if it is taken
 #   ./start.sh -- --debug      pass anything after -- straight to `subc serve`
 #
+# With no port given, subc uses 11434 (or the config file's address) and, if
+# that is busy, the next free port. The address it ends up on is printed.
+#
 # Environment:
-#   SUBC_LISTEN   address to health-check after starting (default 127.0.0.1:11434)
+#   SUBC_PORT     same as --port
+#   SUBC_LISTEN   same as --listen
 #   SUBC_CONFIG   config file to use (default ./config.json if present)
 #
 # =============================================================================
@@ -54,9 +60,19 @@ RUN_DIR="$ROOT/run"
 PID_FILE="$RUN_DIR/subc.pid"
 
 # ================================================
-# the address we probe after starting; override it when the config binds
-# somewhere other than the default
-LISTEN="${SUBC_LISTEN:-127.0.0.1:11434}"
+# subc writes the address it really bound here, which is how this script (and
+# status.sh) learn the port when subc had to choose one
+ADDR_FILE="$RUN_DIR/subc.addr"
+
+# ================================================
+# an address named by the user is binding: if it is busy we fail rather than
+# quietly serve somewhere else. Unnamed means subc may pick a free port.
+EXPLICIT=""
+if [ -n "${SUBC_LISTEN:-}" ]; then
+  EXPLICIT="$SUBC_LISTEN"
+elif [ -n "${SUBC_PORT:-}" ]; then
+  EXPLICIT="127.0.0.1:$SUBC_PORT"
+fi
 
 # =============================================================================
 #  Arguments
@@ -73,9 +89,15 @@ EXTRA=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --rebuild)       REBUILD=1; shift ;;
+    --port)          [ $# -ge 2 ] || { echo "--port needs a number" >&2; exit 2; }
+                     EXPLICIT="127.0.0.1:$2"; shift 2 ;;
+    --port=*)        EXPLICIT="127.0.0.1:${1#--port=}"; shift ;;
+    --listen)        [ $# -ge 2 ] || { echo "--listen needs host:port" >&2; exit 2; }
+                     EXPLICIT="$2"; shift 2 ;;
+    --listen=*)      EXPLICIT="${1#--listen=}"; shift ;;
     --foreground|-f) FOREGROUND=1; shift ;;
     --)              shift; EXTRA=("$@"); break ;;
-    -h|--help)       sed -n '11,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)       sed -n '11,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)               EXTRA+=("$1"); shift ;;
   esac
 done
@@ -83,6 +105,14 @@ done
 # ===============================
 # both directories must exist before anything writes into them
 mkdir -p "$LOG_DIR" "$RUN_DIR"
+
+# ===============================
+# a port number must be a number, caught here rather than as a bind error
+if [ -n "$EXPLICIT" ]; then
+  case "${EXPLICIT##*:}" in
+    ''|*[!0-9]*) echo "Not a valid port in '$EXPLICIT'." >&2; exit 2 ;;
+  esac
+fi
 
 # =============================================================================
 #  Refuse to start twice
@@ -142,7 +172,20 @@ fi
 
 # ===============================
 # --log is always passed, so a backgrounded server always leaves a trail
-ARGS=(serve --log "$LOG")
+ARGS=(serve --log "$LOG" --addr-file "$ADDR_FILE")
+
+# ===============================
+# a named address is used as given; otherwise subc walks to a free port
+if [ -n "$EXPLICIT" ]; then
+  ARGS+=(--listen "$EXPLICIT")
+else
+  ARGS+=(--auto-port)
+fi
+
+# ===============================
+# until subc reports where it bound, probe the address we asked for
+LISTEN="${EXPLICIT:-127.0.0.1:11434}"
+rm -f "$ADDR_FILE"
 
 # ===============================
 # an explicit SUBC_CONFIG wins; otherwise a config.json beside this script is
@@ -168,6 +211,7 @@ fi
 # killing the wrapper and orphaning it
 if [ "$FOREGROUND" -eq 1 ]; then
   echo "Running in the foreground. Ctrl-C to stop. Log: $LOG"
+  echo "The address it binds is printed in the log lines below."
   exec "$BIN" "${ARGS[@]}"
 fi
 
@@ -209,6 +253,13 @@ for _ in $(seq 1 40); do
   fi
 
   # ===============================
+  # subc writes its real address once the port is bound, which may differ from
+  # the one we started out probing
+  if [ -s "$ADDR_FILE" ]; then
+    LISTEN="$(head -n 1 "$ADDR_FILE")"
+  fi
+
+  # ===============================
   # curl is not guaranteed to be installed; without it we simply skip the probe
   # and report on the process alone
   if command -v curl >/dev/null 2>&1; then
@@ -219,7 +270,10 @@ for _ in $(seq 1 40); do
     # provider is actually usable yet
     if [ -n "$HEALTH" ]; then
       echo
-      echo "subc is running."
+      echo "subc is running on http://$LISTEN"
+      if [ -z "$EXPLICIT" ] && [ "$LISTEN" != "127.0.0.1:11434" ]; then
+        echo "  (port 11434 was taken, so subc chose a free one)"
+      fi
 
       # ===============================
       # signing in happens after startup, so an idle server is a normal state
@@ -257,7 +311,7 @@ echo
 # the one we probed, which is the user's to correct rather than an error
 if kill -0 "$PID" 2>/dev/null; then
   echo "subc is running (pid $PID) but did not answer on http://$LISTEN/health."
-  echo "If your config uses a different address, set SUBC_LISTEN to match."
+  echo "If your config uses a different address, pass it with --listen."
   echo "Log: $LOG"
   exit 0
 fi

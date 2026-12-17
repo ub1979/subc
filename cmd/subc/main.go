@@ -97,7 +97,8 @@ func usage() {
 	fmt.Fprint(os.Stderr, `subc — serve your LLM subscriptions as a local API
 
 Usage:
-  subc serve   [--config PATH] [--listen ADDR] [--debug]   start the server (default)
+  subc serve   [--config PATH] [--listen ADDR] [--auto-port] [--addr-file PATH] [--debug]
+                                         start the server (default)
   subc login   <provider> [--manual] [--no-browser]        sign in to a subscription
   subc logout  <provider>                                  remove subc's credential
   subc auth    [--config PATH]                             show sign-in state

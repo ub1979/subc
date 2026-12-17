@@ -50,7 +50,7 @@ PID="$(cat "$PID_FILE" 2>/dev/null || true)"
 # an empty or dead pid means the server is already gone and the file is stale
 if [ -z "$PID" ] || ! kill -0 "$PID" 2>/dev/null; then
   echo "subc is not running (stale pid file removed)."
-  rm -f "$PID_FILE" || true
+  rm -f "$PID_FILE" "$ROOT/run/subc.addr" || true
   exit 0
 fi
 
@@ -63,7 +63,7 @@ fi
 # dropped; that is the trade the caller asked for
 if [ "$FORCE" -eq 1 ]; then
   kill -KILL "$PID" 2>/dev/null || true
-  rm -f "$PID_FILE" || true
+  rm -f "$PID_FILE" "$ROOT/run/subc.addr" || true
   echo "Killed subc (pid $PID)."
   exit 0
 fi
@@ -85,7 +85,7 @@ for _ in $(seq 1 60); do
   if ! kill -0 "$PID" 2>/dev/null; then
     echo
     echo "Stopped. Log: $LOG"
-    rm -f "$PID_FILE" || true
+    rm -f "$PID_FILE" "$ROOT/run/subc.addr" || true
     exit 0
   fi
   printf '.'
@@ -103,5 +103,5 @@ echo
 # next start; killing it is the lesser harm
 echo "Still running after 15s; killing it."
 kill -KILL "$PID" 2>/dev/null || true
-rm -f "$PID_FILE" || true
+rm -f "$PID_FILE" "$ROOT/run/subc.addr" || true
 echo "Killed subc (pid $PID)."

@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -37,9 +38,12 @@ func cmdServe(args []string) error {
 	// ================================================
 	// flag phase: serve adds one flag of its own to the shared set
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	var listen *string
+	var listen, addrFile *string
+	var autoPort *bool
 	cfg, path, err := loadConfig(fs, args, func(fs *flag.FlagSet) {
 		listen = fs.String("listen", "", "override the bind address")
+		autoPort = fs.Bool("auto-port", false, "if the port is busy, use the next free one")
+		addrFile = fs.String("addr-file", "", "write the address actually bound to this file")
 	})
 	if err != nil {
 		return err
@@ -109,9 +113,30 @@ func cmdServe(args []string) error {
 		return errors.New("no providers are enabled; check the providers list in your config")
 	}
 
+	// ================================================
+	// binding phase: the port is taken here, before the router exists, so a
+	// busy port is reported as that and not as a half-started server
+	ln, err := listenWithFallback(cfg.Listen, autoPort != nil && *autoPort)
+	if err != nil {
+		return fmt.Errorf("cannot listen on %s: %w (is another program using the port? "+
+			"pick another with --listen, or let subc choose with --auto-port)", cfg.Listen, err)
+	}
+
+	// ===============================
+	// the banner and the scripts must name the port actually in use, which
+	// differs from the configured one whenever the fallback moved it
+	if got := ln.Addr().String(); got != cfg.Listen {
+		logger.Printf("port     %s was busy, using %s instead", cfg.Listen, got)
+		cfg.Listen = got
+	}
+	if addrFile != nil {
+		if err := writeAddrFile(*addrFile, cfg.Listen); err != nil {
+			logger.Printf("warning: %v", err)
+		}
+	}
+
 	handler := server.Router(cfg, reg, logger)
 	srv := &http.Server{
-		Addr:    cfg.Listen,
 		Handler: handler,
 		// ===============================
 		// a slow header is a stuck or hostile client; a slow body is a normal
@@ -149,7 +174,7 @@ func cmdServe(args []string) error {
 		// ===============================
 		// a closed server is the normal end of Shutdown, not a failure worth
 		// reporting
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			// Log before returning, so the reason is in the file too and not
 			// only on the console the caller may have discarded.
 			logger.Printf("fatal: %v", err)

@@ -23,7 +23,11 @@ set "CRASH=%ROOT%\logs\subc.crash.log"
 
 REM ===============================
 REM the address to probe; override when the config binds somewhere else
-if not defined SUBC_LISTEN set "SUBC_LISTEN=127.0.0.1:11434"
+REM subc records the address it really bound, which differs from the default
+REM whenever it had to pick a free port
+set "LISTEN=127.0.0.1:11434"
+if exist "%~dp0run\subc.addr" set /p LISTEN=<"%~dp0run\subc.addr"
+if defined SUBC_LISTEN set "LISTEN=%SUBC_LISTEN%"
 
 REM =============================================================================
 REM  Is it running
@@ -53,9 +57,9 @@ REM ===============================
 REM the health body distinguishes "up but nothing signed in" from "up and
 REM ready", which the pid alone cannot tell you
 echo.
-echo health ^(http://%SUBC_LISTEN%/health^):
+echo health ^(http://%LISTEN%/health^):
 powershell -NoProfile -Command ^
-  "try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 'http://%SUBC_LISTEN%/health').Content } catch { '  no answer' }"
+  "try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 'http://%LISTEN%/health').Content } catch { '  no answer' }"
 
 REM =============================================================================
 REM  What it said

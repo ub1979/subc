@@ -11,9 +11,15 @@ REM
 REM   start.bat                 build if needed, then start
 REM   start.bat --rebuild       force a rebuild first
 REM   start.bat --foreground    run in this window instead (Ctrl-C to stop)
+REM   start.bat --port 8080     use this port; fails if it is taken
+REM   start.bat --listen ADDR   use this host:port; fails if it is taken
+REM
+REM With no port given, subc uses 11434 (or the config file's address) and, if
+REM that is busy, the next free port. The address it ends up on is printed.
 REM
 REM Environment:
-REM   SUBC_LISTEN   address to health-check after starting (default 127.0.0.1:11434)
+REM   SUBC_PORT     same as --port
+REM   SUBC_LISTEN   same as --listen
 REM   SUBC_CONFIG   config file to use (default .\config.json if present)
 REM
 REM =============================================================================
@@ -53,8 +59,16 @@ set "RUNDIR=%ROOT%\run"
 set "PIDFILE=%RUNDIR%\subc.pid"
 
 REM ================================================
-REM the address we probe after starting
-if not defined SUBC_LISTEN set "SUBC_LISTEN=127.0.0.1:11434"
+REM subc writes the address it really bound here, which is how this script (and
+REM status.bat) learn the port when subc had to choose one
+set "ADDRFILE=%RUNDIR%\subc.addr"
+
+REM ================================================
+REM an address named by the user is binding: if it is busy we fail rather than
+REM quietly serve somewhere else. Unnamed means subc may pick a free port.
+set "EXPLICIT="
+if defined SUBC_PORT set "EXPLICIT=127.0.0.1:%SUBC_PORT%"
+if defined SUBC_LISTEN set "EXPLICIT=%SUBC_LISTEN%"
 
 REM =============================================================================
 REM  Arguments
@@ -70,6 +84,8 @@ if "%~1"=="" goto doneargs
 if /I "%~1"=="--rebuild"    set "REBUILD=1" & shift & goto parseargs
 if /I "%~1"=="--foreground" set "FOREGROUND=1" & shift & goto parseargs
 if /I "%~1"=="-f"           set "FOREGROUND=1" & shift & goto parseargs
+if /I "%~1"=="--port"       set "EXPLICIT=127.0.0.1:%~2" & shift & shift & goto parseargs
+if /I "%~1"=="--listen"     set "EXPLICIT=%~2" & shift & shift & goto parseargs
 shift
 goto parseargs
 :doneargs
@@ -78,6 +94,17 @@ REM ===============================
 REM both directories must exist before anything writes into them
 if not exist "%LOGDIR%" mkdir "%LOGDIR%"
 if not exist "%RUNDIR%" mkdir "%RUNDIR%"
+
+REM ===============================
+REM the address the health probe uses until subc reports where it really bound
+set "LISTEN=127.0.0.1:11434"
+if defined EXPLICIT set "LISTEN=%EXPLICIT%"
+if exist "%ADDRFILE%" del "%ADDRFILE%" >nul 2>&1
+
+REM ===============================
+REM a named address is used as given; otherwise subc walks to a free port
+set "PORTARG=--auto-port"
+if defined EXPLICIT set "PORTARG=--listen %EXPLICIT%"
 
 REM =============================================================================
 REM  Refuse to start twice
@@ -157,9 +184,9 @@ REM no --quiet here: the console is the point when running in the foreground
 if "%FOREGROUND%"=="1" (
   echo Running in the foreground. Ctrl-C to stop. Log: %LOG%
   if defined CONFIGFILE (
-    "%BIN%" serve --log "%LOG%" --config "%CONFIGFILE%"
+    "%BIN%" serve --log "%LOG%" --addr-file "%ADDRFILE%" %PORTARG% --config "%CONFIGFILE%"
   ) else (
-    "%BIN%" serve --log "%LOG%"
+    "%BIN%" serve --log "%LOG%" --addr-file "%ADDRFILE%" %PORTARG%
   )
   exit /b %errorlevel%
 )
@@ -173,7 +200,8 @@ REM PowerShell is used because batch cannot start a hidden process and learn its
 REM pid; --quiet keeps the console stream out of the crash file, so that file
 REM holds only panics and failures that happen before logging is set up
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-  "$a = @('serve','--log','%LOG%','--quiet');" ^
+  "$a = @('serve','--log','%LOG%','--quiet','--addr-file','%ADDRFILE%');" ^
+  "if ('%EXPLICIT%' -ne '') { $a += @('--listen','%EXPLICIT%') } else { $a += '--auto-port' };" ^
   "if ('%CONFIGFILE%' -ne '') { $a += @('--config','%CONFIGFILE%') };" ^
   "$p = Start-Process -FilePath '%BIN%' -ArgumentList $a -WorkingDirectory '%ROOT%' -WindowStyle Hidden -RedirectStandardError '%CRASH%' -RedirectStandardOutput '%OUTLOG%' -PassThru;" ^
   "Set-Content -Path '%PIDFILE%' -Value $p.Id -Encoding ascii"
@@ -198,21 +226,28 @@ REM three outcomes, distinguished by exit code: 0 answered, 2 died during
 REM startup, 3 alive but silent
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$deadline = (Get-Date).AddSeconds(10);" ^
+  "$addr = '%LISTEN%';" ^
   "while ((Get-Date) -lt $deadline) {" ^
   "  if (-not (Get-Process -Id %PID% -ErrorAction SilentlyContinue)) { exit 2 };" ^
-  "  try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 'http://%SUBC_LISTEN%/health' ^| Out-Null; exit 0 } catch {};" ^
+  "  if (Test-Path '%ADDRFILE%') { $addr = (Get-Content '%ADDRFILE%' -TotalCount 1).Trim() };" ^
+  "  try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 1 ('http://' + $addr + '/health') ^| Out-Null; exit 0 } catch {};" ^
   "  Start-Sleep -Milliseconds 250 };" ^
   "exit 3"
 
 set "PROBE=%errorlevel%"
 
 REM ===============================
+REM learn the address subc really bound, which may not be the one we asked for
+if exist "%ADDRFILE%" set /p LISTEN=<"%ADDRFILE%"
+
+REM ===============================
 REM answered: report the URLs the user actually needs
 if "%PROBE%"=="0" (
-  echo subc is running.
-  echo   sign in:    http://%SUBC_LISTEN%/auth
-  echo   OpenAI URL: http://%SUBC_LISTEN%/v1
-  echo   Ollama URL: http://%SUBC_LISTEN%
+  echo subc is running on http://%LISTEN%
+  if not defined EXPLICIT if not "%LISTEN%"=="127.0.0.1:11434" echo   ^(port 11434 was taken, so subc chose a free one^)
+  echo   sign in:    http://%LISTEN%/auth
+  echo   OpenAI URL: http://%LISTEN%/v1
+  echo   Ollama URL: http://%LISTEN%
   echo   log:        %LOG%
   echo   stop with:  stop.bat
   exit /b 0
@@ -230,7 +265,7 @@ if "%PROBE%"=="2" (
 REM ===============================
 REM alive but silent almost always means the config binds an address other than
 REM the one we probed, which is the user's to correct rather than an error
-echo subc is running ^(pid %PID%^) but did not answer on http://%SUBC_LISTEN%/health.
-echo If your config uses a different address, set SUBC_LISTEN to match.
+echo subc is running ^(pid %PID%^) but did not answer on http://%LISTEN%/health.
+echo If your config uses a different address, pass it with --listen.
 echo Log: %LOG%
 exit /b 0

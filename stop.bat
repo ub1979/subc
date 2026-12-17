@@ -79,6 +79,7 @@ REM it went quietly, so the log carries its own record of the shutdown
 if not errorlevel 1 (
   echo Stopped. Log: %LOG%
   del "%PIDFILE%" >nul 2>&1
+  del "%ROOT%\run\subc.addr" >nul 2>&1
   exit /b 0
 )
 
@@ -95,5 +96,6 @@ REM /T takes any child processes with it, /F cannot be refused; nothing is
 REM logged and in-flight requests are dropped, which is the trade being made
 taskkill /PID %PID% /T /F >nul 2>&1
 del "%PIDFILE%" >nul 2>&1
+del "%ROOT%\run\subc.addr" >nul 2>&1
 echo Killed subc ^(pid %PID%^).
 exit /b 0

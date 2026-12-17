@@ -26,7 +26,16 @@ CRASH="$ROOT/logs/subc.crash.log"
 
 # ===============================
 # the address to probe; override when the config binds somewhere else
-LISTEN="${SUBC_LISTEN:-127.0.0.1:11434}"
+# subc records the address it really bound, which differs from the default
+# whenever it had to pick a free port
+ADDR_FILE="$ROOT/run/subc.addr"
+if [ -n "${SUBC_LISTEN:-}" ]; then
+  LISTEN="$SUBC_LISTEN"
+elif [ -s "$ADDR_FILE" ]; then
+  LISTEN="$(head -n 1 "$ADDR_FILE")"
+else
+  LISTEN="127.0.0.1:11434"
+fi
 
 # =============================================================================
 #  Is it running
