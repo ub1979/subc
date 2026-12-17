@@ -156,6 +156,12 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, stream 
 	// something else needs the index
 	textOpen := false
 
+	// ===============================
+	// whether the block at blockIdx still needs its stop event; a tool block
+	// is closed by its own end event, and closing it again would send a stop
+	// for a block the client has already finished
+	blockOpen := false
+
 	toolBlock := map[int]int{} // canonical tool index -> wire block index
 
 	// ===============================
@@ -168,11 +174,12 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, stream 
 	// closing is idempotent when nothing is open, which lets every branch call
 	// it without first checking what came before
 	closeBlock := func() error {
-		if blockIdx < 0 {
+		if blockIdx < 0 || !blockOpen {
 			return nil
 		}
 		err := send("content_block_stop", map[string]any{"type": "content_block_stop", "index": blockIdx})
 		textOpen = false
+		blockOpen = false
 		return err
 	}
 
@@ -198,6 +205,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, stream 
 				}
 				blockIdx++
 				textOpen = true
+				blockOpen = true
 				if err := send("content_block_start", map[string]any{
 					"type":          "content_block_start",
 					"index":         blockIdx,
@@ -228,6 +236,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, r *http.Request, stream 
 				return
 			}
 			blockIdx++
+			blockOpen = true
 			// ===============================
 			// the canonical index and the wire index diverge as soon as any
 			// text block exists, so the pairing has to be remembered

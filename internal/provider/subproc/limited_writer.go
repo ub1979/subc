@@ -36,8 +36,9 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 	// reporting a short write would make the process treat a full buffer as a
 	// pipe error and abandon the run, so the budget being spent is invisible
 	// to the writer
+	total := len(p)
 	if l.remaining <= 0 {
-		return len(p), nil
+		return total, nil
 	}
 
 	// ===============================
@@ -48,5 +49,9 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 	}
 	n, err := l.w.Write(p)
 	l.remaining -= n
-	return len(p), err
+
+	// ===============================
+	// the caller's length, not the truncated one: p was shortened above, and
+	// returning that would be the short write this type exists to prevent
+	return total, err
 }

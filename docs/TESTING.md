@@ -19,7 +19,7 @@ suite runs offline, on a machine with nothing signed in, in about 1.5 seconds
 of real work. That is deliberate: a test suite you cannot run on a plane is a
 test suite that stops being run.
 
-46 test functions across 10 test files.
+147 test functions across 19 test files.
 
 ---
 
@@ -133,53 +133,85 @@ worse.
 
 ## 4. Coverage — the honest numbers
 
-Measured with `go test -coverpkg=./... ./...`, so cross-package coverage counts
-(a package exercised only through the server tests is credited).
+Two measurements, because they answer different questions.
+
+**Whole program, cross-package** — `go test -coverpkg=./... ./...` credits a
+package for code exercised through any other package's tests: **68.0%** of
+statements.
+
+**Per package, by its own tests** — `go test -cover ./...`:
 
 | Package | Coverage | Comment |
 |---|---:|---|
-| `internal/provider` | 88.9% | Registry and resolution are heavily exercised |
-| `internal/logging` | 75.4% | Rotation, reopen-appends, and the fallback |
-| `internal/sse` | 75.4% | Reader well covered; Writer only through the surfaces |
-| `internal/api/authapi` | 73.6% | Full sign-in flow driven end to end |
-| `internal/oauth` | 72.5% | Both flows, both rejection paths |
-| `internal/provider/mock` | 72.8% | Exercised by every surface test |
-| `internal/server` | 61.7% | Assembly, routing, auth middleware |
-| `internal/core` | 45.8% | Collect is thorough; some helpers unexercised |
-| `internal/api/anthropicapi` | 42.8% | Streaming and validation paths |
-| `internal/api/openaiapi` | 41.4% | Streaming, tool calls, error shapes |
-| `internal/provider/codex` | 38.3% | Request build + full stream + error status |
-| `internal/api/ollamaapi` | 37.9% | Chat and tags; `/show` and `/generate` lightly |
-| `internal/credstore` | 33.4% | Store logic strong; some sources untested |
-| `internal/config` | 27.2% | Validation covered; the loader is not |
-| `internal/idgen` | 37.5% | Trivial, exercised indirectly |
-| **`internal/provider/anthropic`** | **0.0%** | **No tests at all** |
-| **`internal/provider/subproc`** | **0.0%** | **No tests at all** |
+| `internal/provider/subproc` | 93.4% | Real child processes: stdin and argument prompts, ANSI, failure, timeout |
+| `internal/config` | 92.8% | Comment stripping, durations, loading, every validation rule |
+| `internal/api/ollamaapi` | 91.2% | NDJSON streaming, `/generate`, `/show`, tags, unsupported routes |
+| `internal/api/anthropicapi` | 87.6% | Block-by-block SSE sequence, tool results, error shapes |
+| `internal/api/openaiapi` | 87.3% | Chunk stream, tool-call fragments, models, error shapes |
+| `internal/idgen` | 81.8% | Shape and uniqueness |
+| `internal/provider/anthropic` | 80.8% | Request build, stream pump, 401 handling, status mapping |
+| `internal/logging` | 74.6% | Rotation, reopen-appends, and the fallback |
+| `internal/oauth` | 74.2% | Both flows, both rejection paths |
+| `internal/provider` | 72.6% | Resolution in every accepted spelling, catalogue merging |
+| `internal/api/authapi` | 69.6% | Full sign-in flow driven end to end |
+| `internal/provider/codex` | 56.3% | Request build + full stream + error status |
+| `internal/core` | 53.0% | Collect is thorough; some helpers unexercised |
+| `internal/sse` | 51.6% | Reader well covered; Writer only through the surfaces |
+| `internal/server` | 50.8% | Assembly, routing, auth middleware |
+| `internal/credstore` | 40.1% | Store logic strong; some sources untested |
+| `internal/provider/mock` | 0.0% by itself | Exercised by the server tests |
 | **`cmd/subc`** | **0.0%** | **No tests at all** |
-| **Total** | **40.6%** | |
 
-40.6% is not a number to be proud of in isolation. It is defensible only
-because of *where* it is spent: the security properties, the credential
-lifecycle and the protocol translation — the three places where a bug is
-expensive and hard to notice — are the best-covered parts of the program.
+Coverage is spent where a bug is most expensive: the security properties, the
+credential lifecycle and the protocol translation.
+
+### The scripted provider
+
+`internal/provider/scripted` is a test double that replays a fixed list of
+events and records the canonical request it received. The mock provider invents
+plausible answers, which is right for end-to-end checks but useless for
+asserting on exact translation. The three API surface suites use the scripted
+provider to check both halves at once: that a wire request became the right
+`core.Request`, and that a given event stream became the right wire response.
+
+### Bugs these tests found
+
+Writing the missing tests turned up two real defects, both now fixed and both
+pinned by a test:
+
+- **Duplicate `content_block_stop` on the Anthropic surface.** After a tool call
+  ended, the stream closed its block a second time, either before the next block
+  or at the end of the message. SDKs that accumulate by block index would see a
+  stop for a block they had already finished.
+  `TestStreamToolCallSequence` asserts every block opens once and closes once.
+- **`limitedWriter` reported a short write.** It truncated its input and then
+  returned the truncated length, which is the exact short write the type exists
+  to prevent. The standard library's stderr copy treats that as a failure and
+  stops draining, so a CLI that wrote more than 16 KB of stderr could be failed
+  or blocked. `TestLimitedWriter` asserts the full length is always reported.
 
 ---
 
 ## 5. What is not tested, stated plainly
 
-**`internal/provider/anthropic` — 0%.** The Claude adapter has no tests. Its
-Codex counterpart has a full fake-backend suite and the Anthropic one should
-mirror it: request shape (especially the mandatory Claude Code preamble and the
-thinking-budget rule), stream translation, and the truncated-stream case. **This
-is the largest gap in the suite and the next thing to fix.**
-
-**`internal/provider/subproc` — 0%.** The CLI fallback runs a real process, so
-testing it means a fake executable on `PATH`. Doable — a shell script that
-prints known output — and worth doing for the ANSI stripping and the
-prompt-flattening, which are pure functions and easy wins.
-
 **`cmd/subc` — 0%.** Command dispatch and flag parsing are untested. The
 underlying functions are covered through other packages; the CLI wiring is not.
+
+**A timed-out stream looks like an empty success.** When a request deadline
+fires, the stream's context is cancelled, which also drops the error event the
+adapter was about to send. `core.Collect` treats a stream that closes without an
+error as a finished answer, so a timed-out subprocess call returns an empty
+response rather than an error. `TestChatTimeoutKillsTheChild` checks only that
+the child is killed promptly; it deliberately does not assert the result,
+because the current behaviour is a defect and should not be pinned.
+
+**A 401 on a token that still looks valid is only retried usefully if the
+credential changed on disk.** `Chat` invalidates the cache and force-refreshes,
+but the store re-reads its source first and, finding an unexpired token, uses it
+without spending the refresh token. That is right when a vendor CLI rotated the
+token underneath us (`TestChatRetriesOnceWhenTokenRotatedUnderneath`) and
+useless when the server revoked a token whose stated expiry is still in the
+future: the retry sends the same token and fails again.
 
 **No test runs against a real vendor.** Every upstream is a fake. This suite
 cannot tell you the Codex backend still accepts the payload being built, nor
@@ -190,8 +222,6 @@ test against a live subscription would consume the user's quota and fail in CI.
 
 **No load or soak testing.** Concurrency correctness is checked by `-race`, not
 by sustained traffic.
-
-**`/api/show`, `/api/generate` and `/v1/models/{id}` are lightly covered.**
 
 ---
 
